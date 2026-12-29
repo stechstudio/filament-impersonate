@@ -46,12 +46,15 @@ class ImpersonateManager
         return session(static::SESSION_GUARD_USING);
     }
 
-    public function enter(Authenticatable $from, Authenticatable $to, ?string $guardName = null): bool
+    public function enter(Authenticatable $from, Authenticatable $to, ?string $guardName = null, ?string $fromGuardName = null): bool
     {
         $this->saveAuthCookieInSession();
 
         try {
-            $currentGuard = $this->getCurrentAuthGuardName();
+            $currentGuard = $fromGuardName ?? $this->findGuardNameFor($from);
+
+            // Record the real name, since the default guard can differ by the time we leave
+            $guardName ??= auth()->getDefaultDriver();
 
             // Resolve both guards and capture session keys before manipulating state
             $fromGuard = $this->resolveSessionGuard($currentGuard);
@@ -99,7 +102,7 @@ class ImpersonateManager
             }
 
             // Resolve both guards and capture session keys before manipulating state
-            $currentGuard = $this->resolveSessionGuard($this->getCurrentAuthGuardName());
+            $currentGuard = $this->resolveSessionGuard($this->getImpersonatorGuardUsingName());
             $impersonatorGuard = $this->resolveSessionGuard($this->getImpersonatorGuardName());
 
             // Clear impersonated user from session
@@ -165,10 +168,20 @@ class ImpersonateManager
         return auth()->createUserProvider($providerName)?->retrieveById($id);
     }
 
-    protected function getCurrentAuthGuardName(): ?string
+    /**
+     * Find the guard this user is signed in to. Other guards can be signed in
+     * to different users in the same session, so the user has to match.
+     */
+    protected function findGuardNameFor(Authenticatable $user): ?string
     {
         foreach (array_keys(config('auth.guards')) as $guard) {
-            if (auth()->guard($guard)->check()) {
+            $current = auth()->guard($guard)->user();
+
+            if (
+                $current
+                && $current::class === $user::class
+                && (string) $current->getAuthIdentifier() === (string) $user->getAuthIdentifier()
+            ) {
                 return $guard;
             }
         }
