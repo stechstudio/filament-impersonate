@@ -7,7 +7,7 @@ use STS\FilamentImpersonate\ImpersonateManager;
 
 /**
  * @method static bool isImpersonating()
- * @method static bool enter(\Illuminate\Contracts\Auth\Authenticatable $from, \Illuminate\Contracts\Auth\Authenticatable $to, ?string $guardName = null, ?string $fromGuardName = null)
+ * @method static bool enter(\Illuminate\Contracts\Auth\Authenticatable $from, \Illuminate\Contracts\Auth\Authenticatable $to, ?string $guardName = null)
  * @method static bool leave()
  * @method static void clear()
  * @method static int|string|null getImpersonatorId()

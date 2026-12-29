@@ -4,6 +4,7 @@ namespace STS\FilamentImpersonate;
 
 use Illuminate\Auth\SessionGuard;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Log;
 use STS\FilamentImpersonate\Events\EnterImpersonation;
 use STS\FilamentImpersonate\Events\LeaveImpersonation;
@@ -46,12 +47,12 @@ class ImpersonateManager
         return session(static::SESSION_GUARD_USING);
     }
 
-    public function enter(Authenticatable $from, Authenticatable $to, ?string $guardName = null, ?string $fromGuardName = null): bool
+    public function enter(Authenticatable $from, Authenticatable $to, ?string $guardName = null): bool
     {
         $this->saveAuthCookieInSession();
 
         try {
-            $currentGuard = $fromGuardName ?? $this->findGuardNameFor($from);
+            $currentGuard = $this->findGuardNameFor($from);
 
             // Record the real name, since the default guard can differ by the time we leave
             $guardName ??= auth()->getDefaultDriver();
@@ -93,7 +94,10 @@ class ImpersonateManager
     public function leave(): bool
     {
         try {
-            $impersonated = auth()->guard($this->getImpersonatorGuardUsingName())->user();
+            // Impersonations started before v5.9 may not have recorded a guard
+            $usingGuard = $this->getImpersonatorGuardUsingName() ?? $this->getCurrentAuthGuardName();
+
+            $impersonated = auth()->guard($usingGuard)->user();
             $impersonator = $this->findUserByGuard($this->getImpersonatorId(), $this->getImpersonatorGuardName());
 
             if (! $impersonator) {
@@ -102,7 +106,7 @@ class ImpersonateManager
             }
 
             // Resolve both guards and capture session keys before manipulating state
-            $currentGuard = $this->resolveSessionGuard($this->getImpersonatorGuardUsingName());
+            $currentGuard = $this->resolveSessionGuard($usingGuard);
             $impersonatorGuard = $this->resolveSessionGuard($this->getImpersonatorGuardName());
 
             // Clear impersonated user from session
@@ -170,18 +174,31 @@ class ImpersonateManager
 
     /**
      * Find the guard this user is signed in to. Other guards can be signed in
-     * to different users in the same session, so the user has to match.
+     * to different users in the same session, so the user has to match. The
+     * default guard goes first, because Filament sets it to the panel's guard.
      */
     protected function findGuardNameFor(Authenticatable $user): ?string
     {
-        foreach (array_keys(config('auth.guards')) as $guard) {
-            $current = auth()->guard($guard)->user();
+        return collect([auth()->getDefaultDriver(), ...array_keys(config('auth.guards'))])
+            ->first(fn (string $guard) => $this->isSameUser(auth()->guard($guard)->user(), $user))
+            ?? $this->getCurrentAuthGuardName();
+    }
 
-            if (
-                $current
-                && $current::class === $user::class
-                && (string) $current->getAuthIdentifier() === (string) $user->getAuthIdentifier()
-            ) {
+    protected function isSameUser(?Authenticatable $current, Authenticatable $user): bool
+    {
+        if ($current instanceof Model && $user instanceof Model) {
+            return $current->is($user);
+        }
+
+        return $current !== null
+            && $current::class === $user::class
+            && $current->getAuthIdentifier() === $user->getAuthIdentifier();
+    }
+
+    protected function getCurrentAuthGuardName(): ?string
+    {
+        foreach (array_keys(config('auth.guards')) as $guard) {
+            if (auth()->guard($guard)->check()) {
                 return $guard;
             }
         }

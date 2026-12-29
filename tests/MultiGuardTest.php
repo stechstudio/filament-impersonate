@@ -6,6 +6,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use STS\FilamentImpersonate\Actions\Impersonate;
 use STS\FilamentImpersonate\Facades\Impersonation;
+use STS\FilamentImpersonate\ImpersonateManager;
 use STS\FilamentImpersonate\Tests\Staff;
 use STS\FilamentImpersonate\Tests\User;
 
@@ -109,6 +110,9 @@ describe('impersonating from a panel while another guard is signed in', function
         signIn('web', $user);
         signIn('admin', $user);
 
+        // Filament's Authenticate middleware does this on every panel request
+        auth()->shouldUse('admin');
+
         Impersonate::make()->impersonate($this->customer);
         expect(signedInIds())->toBe(['web' => 7, 'admin' => 42]);
 
@@ -150,13 +154,24 @@ describe('calling enter() directly while another guard is signed in', function (
         expect(signedInIds())->toBe(['web' => 7, 'admin' => 2]);
     });
 
-    it('matches ids regardless of type', function () {
-        $this->staff->mergeCasts(['id' => 'string']);
-        expect($this->staff->getAuthIdentifier())->toBe('7');
+    it('tells apart users of the same model on different guards', function () {
+        config(['auth.guards.admin.provider' => 'users']);
 
-        Impersonation::enter($this->staff, $this->otherStaff, 'admin');
+        Impersonation::enter(User::find(7), createWithId(User::class, 50), 'admin');
+        expect(signedInIds())->toBe(['web' => 42, 'admin' => 50]);
 
-        expect(Impersonation::getImpersonatorGuardName())->toBe('admin');
+        Impersonation::leave();
+        expect(signedInIds())->toBe(['web' => 42, 'admin' => 7]);
+    });
+
+    it('accepts a subclass of the signed-in user model', function () {
+        $staff = (new class extends Staff {})->newQuery()->find(7);
+
+        Impersonation::enter($staff, $this->otherStaff, 'admin');
+        expect(signedInIds())->toBe(['web' => 42, 'admin' => 2]);
+
+        expect(Impersonation::leave())->toBeTrue();
+        expect(signedInIds())->toBe(['web' => 42, 'admin' => 7]);
     });
 
     it('remembers the default guard it entered with', function () {
@@ -169,4 +184,25 @@ describe('calling enter() directly while another guard is signed in', function (
 
         expect(signedInIds())->toBe(['web' => 42, 'admin' => 7]);
     });
+});
+
+it('finishes an impersonation that was started without a recorded guard', function () {
+    // The session as v5.8 left it after enter() without a guard name, when `admin` was the default
+    signIn('admin', $this->otherStaff);
+    session()->put([
+        ImpersonateManager::SESSION_KEY => 42,
+        ImpersonateManager::SESSION_GUARD => 'web',
+        ImpersonateManager::SESSION_GUARD_USING => null,
+    ]);
+
+    expect(Impersonation::leave())->toBeTrue();
+    expect(signedInIds())->toBe(['web' => 42, 'admin' => null]);
+});
+
+it('falls back to the signed-in guard when the impersonator is not signed in anywhere', function () {
+    signIn('admin', $this->staff);
+
+    Impersonation::enter(createWithId(Staff::class, 9), $this->otherStaff, 'admin');
+
+    expect(Impersonation::getImpersonatorGuardName())->toBe('admin');
 });

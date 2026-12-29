@@ -120,7 +120,7 @@ class Impersonate extends Action
             'impersonate.guard' => $guard,
         ]);
 
-        if (! Impersonation::enter(Filament::auth()->user(), $record, $guard, Filament::getAuthGuard())) {
+        if (! Impersonation::enter(Filament::auth()->user(), $record, $guard)) {
             Notification::make()
                 ->title(__('filament-impersonate::action.failed'))
                 ->danger()
