@@ -176,21 +176,30 @@ class ImpersonateManager
 
     /**
      * Find the guard this user is signed in to. Other guards can be signed in
-     * to different users in the same session, so the user has to match. The
-     * default guard goes first, because Filament sets it to the panel's guard.
+     * to different users in the same session, or even to the same user, so the
+     * guard that holds this exact object wins over one with a matching user.
      */
     protected function findGuardNameFor(Authenticatable $user): ?string
     {
-        // Stop at the first match, since unrelated guards may not be usable on this request
-        foreach ([auth()->getDefaultDriver(), ...array_keys(config('auth.guards'))] as $name) {
+        $match = null;
+
+        foreach (array_keys(config('auth.guards')) as $name) {
             $guard = auth()->guard($name);
 
-            if ($guard instanceof SessionGuard && $this->isSameUser($guard->user(), $user)) {
+            if (! $guard instanceof SessionGuard) {
+                continue;
+            }
+
+            if ($guard->user() === $user) {
                 return $name;
+            }
+
+            if ($this->isSameUser($guard->user(), $user)) {
+                $match ??= $name;
             }
         }
 
-        return $this->getCurrentAuthGuardName();
+        return $match ?? $this->getCurrentAuthGuardName();
     }
 
     protected function isSameUser(?Authenticatable $current, Authenticatable $user): bool
@@ -224,15 +233,18 @@ class ImpersonateManager
         $saved = [];
 
         foreach (array_unique([$this->getImpersonatorGuardName(), $this->getImpersonatorGuardUsingName()]) as $guardName) {
-            $key = $this->resolveSessionGuard($guardName)->getRecallerName();
+            $guard = $this->resolveSessionGuard($guardName);
+            $key = $guard->getRecallerName();
             $val = request()->cookies->get($key);
 
             if (! $val) {
                 continue;
             }
 
-            // Laravel remembers logins for 576,000 minutes (400 days) by default
-            $saved[] = [$key, $val, config("auth.guards.{$guardName}.remember", 576000)];
+            // The duration can be set in config or at runtime, and has no public getter
+            $minutes = (fn () => $this->getRememberDuration())->call($guard);
+
+            $saved[] = [$key, $val, $minutes];
 
             // Remove it from this request too, as later middleware may check the guard
             request()->cookies->remove($key);

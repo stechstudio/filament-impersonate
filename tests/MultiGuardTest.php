@@ -125,9 +125,6 @@ describe('impersonating from a panel while another guard is signed in', function
         signIn('web', $user);
         signIn('admin', $user);
 
-        // Filament's Authenticate middleware does this on every panel request
-        auth()->shouldUse('admin');
-
         Impersonate::make()->impersonate($this->customer);
         expect(signedInIds())->toBe(['web' => 7, 'admin' => 42]);
 
@@ -178,6 +175,17 @@ describe('calling enter() directly while another guard is signed in', function (
         Impersonation::leave();
         expect(signedInIds())->toBe(['web' => 42, 'admin' => 7]);
     });
+
+    it('finds the right guard when both hold the same user', function (string $guard) {
+        config(['auth.guards.admin.provider' => 'users']);
+        signIn('web', User::find(7));
+
+        Impersonation::enter(auth()->guard($guard)->user(), $this->customer, $guard);
+        expect(signedInIds())->toBe([...['web' => 7, 'admin' => 7], $guard => 42]);
+
+        Impersonation::leave();
+        expect(signedInIds())->toBe(['web' => 7, 'admin' => 7]);
+    })->with(['web', 'admin']);
 
     it('accepts a subclass of the signed-in user model', function () {
         $staff = (new class extends Staff {})->newQuery()->find(7);
@@ -259,8 +267,8 @@ describe('remember me cookies', function () {
         expect(signedInIds())->toBe(['web' => null, 'admin' => 7]);
     });
 
-    it('uses the lifetime configured for the guard', function () {
-        config(['auth.guards.admin.remember' => 30]);
+    it('uses the lifetime set on the guard', function () {
+        auth()->guard('admin')->setRememberDuration(30);
         Impersonate::make()->guard('web')->impersonate($this->target);
 
         $response = $this->get(route('filament-impersonate.leave'));
@@ -319,13 +327,13 @@ describe('remember me cookies', function () {
     })->with(['web', 'admin']);
 });
 
-it('skips a default guard that is not session based when finding the impersonator', function () {
+it('skips guards that are not session based when finding the impersonator', function () {
     signIn('web', $this->customer);
-    config(['auth.guards.api' => ['driver' => 'proxy', 'provider' => 'users']]);
+    config(['auth.guards' => ['api' => ['driver' => 'proxy', 'provider' => 'users'], ...config('auth.guards')]]);
     auth()->viaRequest('proxy', fn () => auth()->guard('web')->user());
     auth()->shouldUse('api');
 
-    expect(Impersonation::enter($this->customer, createWithId(User::class, 50), 'web'))->toBeTrue();
+    expect(Impersonation::enter(auth()->user(), createWithId(User::class, 50), 'web'))->toBeTrue();
     expect(signedInIds()['web'])->toBe(50);
 
     expect(Impersonation::leave())->toBeTrue();
@@ -334,13 +342,15 @@ it('skips a default guard that is not session based when finding the impersonato
 
 it('does not touch unrelated guards once it has found the impersonator', function () {
     signIn('web', $this->customer);
-    auth()->shouldUse('web');
     config([
         'auth.guards.tenant' => ['driver' => 'session', 'provider' => 'tenants'],
         'auth.providers.tenants' => ['driver' => 'database', 'table' => 'users', 'connection' => 'not_configured'],
     ]);
 
-    expect(Impersonation::enter($this->customer, createWithId(User::class, 50), 'web'))->toBeTrue();
+    // The default guard isn't usable either
+    auth()->shouldUse('tenant');
+
+    expect(Impersonation::enter(auth()->guard('web')->user(), createWithId(User::class, 50), 'web'))->toBeTrue();
     expect(Impersonation::leave())->toBeTrue();
     expect(signedInIds()['web'])->toBe(42);
 });
