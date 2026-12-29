@@ -50,6 +50,8 @@ class ImpersonateManager
     public function enter(Authenticatable $from, Authenticatable $to, ?string $guardName = null): bool
     {
         try {
+            $fromId = $from->getAuthIdentifier();
+            $toId = $to->getAuthIdentifier();
             $currentGuard = $this->findGuardNameFor($from);
 
             // Record the real name, since the default guard can differ by the time we leave
@@ -59,18 +61,18 @@ class ImpersonateManager
             $fromGuard = $this->resolveSessionGuard($currentGuard);
             $toGuard = $this->resolveSessionGuard($guardName);
 
-            session()->put(static::SESSION_KEY, $from->getAuthIdentifier());
+            session()->put(static::SESSION_KEY, $fromId);
             session()->put(static::SESSION_GUARD, $currentGuard);
             session()->put(static::SESSION_GUARD_USING, $guardName);
-
-            $this->saveAuthCookieInSession();
 
             // Clear current user from session (no events fired)
             session()->forget($fromGuard->getName());
             session()->forget($fromGuard->getRecallerName());
 
             // Set target user in session (no events fired, no session ID migration)
-            session()->put($toGuard->getName(), $to->getAuthIdentifier());
+            session()->put($toGuard->getName(), $toId);
+
+            $this->saveAuthCookieInSession();
 
             // Force auth to re-read from session
             auth()->forgetGuards();
@@ -179,10 +181,16 @@ class ImpersonateManager
      */
     protected function findGuardNameFor(Authenticatable $user): ?string
     {
-        return collect([auth()->getDefaultDriver(), ...array_keys(config('auth.guards'))])
-            ->filter(fn (string $guard) => auth()->guard($guard) instanceof SessionGuard)
-            ->first(fn (string $guard) => $this->isSameUser(auth()->guard($guard)->user(), $user))
-            ?? $this->getCurrentAuthGuardName();
+        // Stop at the first match, since unrelated guards may not be usable on this request
+        foreach ([auth()->getDefaultDriver(), ...array_keys(config('auth.guards'))] as $name) {
+            $guard = auth()->guard($name);
+
+            if ($guard instanceof SessionGuard && $this->isSameUser($guard->user(), $user)) {
+                return $name;
+            }
+        }
+
+        return $this->getCurrentAuthGuardName();
     }
 
     protected function isSameUser(?Authenticatable $current, Authenticatable $user): bool
@@ -228,7 +236,10 @@ class ImpersonateManager
             return;
         }
 
-        session()->put(static::REMEMBER_PREFIX, [$key, $val]);
+        // Laravel remembers logins for 576,000 minutes (400 days) by default
+        $minutes = config("auth.guards.{$guardName}.remember", 576000);
+
+        session()->put(static::REMEMBER_PREFIX, [$key, $val, $minutes]);
 
         // Remove it from this request too, as later middleware may check the guard
         request()->cookies->remove($key);
@@ -239,13 +250,11 @@ class ImpersonateManager
     {
         $saved = session(static::REMEMBER_PREFIX);
 
-        if (! $saved || ! is_array($saved) || count($saved) !== 2) {
+        if (! is_array($saved) || count($saved) < 2) {
             return;
         }
 
-        // Laravel remembers logins for 576,000 minutes (400 days) by default
-        $minutes = config("auth.guards.{$this->getImpersonatorGuardName()}.remember", 576000);
-
-        cookie()->queue($saved[0], $saved[1], $minutes);
+        // Versions before v5.9 didn't save a lifetime, so those stay session cookies
+        cookie()->queue($saved[0], $saved[1], $saved[2] ?? 0);
     }
 }

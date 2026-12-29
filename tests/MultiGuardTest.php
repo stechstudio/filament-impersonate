@@ -58,13 +58,17 @@ function signIn(string $guard, User $user): void
     auth()->forgetGuards();
 }
 
-function remember(string $guard, User $user): string
+/** Sign in with "remember me", and send the cookie that Laravel creates with the current request. */
+function signInAndRemember(string $guard, User $user): string
 {
-    $user->forceFill(['remember_token' => 'token'])->save();
-    $cookie = auth()->guard($guard)->getRecallerName();
-    request()->cookies->set($cookie, "{$user->id}|token|hash");
+    auth()->guard($guard)->login($user, remember: true);
+    $cookie = cookie()->queued(auth()->guard($guard)->getRecallerName());
 
-    return $cookie;
+    cookie()->unqueue($cookie->getName());
+    request()->cookies->set($cookie->getName(), $cookie->getValue());
+    auth()->forgetGuards();
+
+    return $cookie->getName();
 }
 
 function signedInIds(): array
@@ -219,10 +223,18 @@ it('falls back to the signed-in guard when the impersonator is not signed in any
 
 describe('remember me cookies', function () {
     beforeEach(function () {
-        signIn('web', $this->customer);
-        signIn('admin', $this->staff);
-        $this->cookie = remember('admin', $this->staff);
+        Schema::table('users', fn (Blueprint $table) => $table->rememberToken());
+
+        $this->webCookie = signInAndRemember('web', $this->customer);
+        $this->cookie = signInAndRemember('admin', $this->staff);
+        $this->cookieValue = request()->cookies->get($this->cookie);
         $this->target = createWithId(User::class, 50);
+    });
+
+    it('starts with cookies that can sign the users back in', function () {
+        session()->flush();
+
+        expect(signedInIds())->toBe(['web' => 42, 'admin' => 7]);
     });
 
     it('sets the cookie aside so it cannot end an impersonation on another guard', function () {
@@ -238,21 +250,50 @@ describe('remember me cookies', function () {
 
         $response = $this->get(route('filament-impersonate.leave'));
 
-        $response->assertCookie($this->cookie, '7|token|hash');
+        $response->assertCookie($this->cookie, $this->cookieValue);
         expect($response->getCookie($this->cookie)->getExpiresTime())->toBeGreaterThan(now()->addDays(399)->timestamp);
         expect(signedInIds())->toBe(['web' => null, 'admin' => 7]);
     });
 
-    it('leaves cookies alone when impersonating on the same guard', function () {
-        $webCookie = auth()->guard('web')->getRecallerName();
-        request()->cookies->set($webCookie, '42|token|hash');
+    it('uses the lifetime configured for the guard', function () {
+        config(['auth.guards.admin.remember' => 30]);
+        Impersonate::make()->guard('web')->impersonate($this->target);
 
+        $response = $this->get(route('filament-impersonate.leave'));
+
+        expect($response->getCookie($this->cookie)->getExpiresTime())
+            ->toBeGreaterThan(now()->addMinutes(28)->timestamp)
+            ->toBeLessThan(now()->addMinutes(32)->timestamp);
+    });
+
+    it('restores a cookie saved by an older version as a session cookie', function () {
+        Impersonate::make()->impersonate($this->otherStaff);
+        session()->put(ImpersonateManager::REMEMBER_PREFIX, ['remember_web_old', '42|token|hash']);
+
+        $response = $this->get(route('filament-impersonate.leave'));
+
+        $response->assertCookie('remember_web_old', '42|token|hash');
+        expect($response->getCookie('remember_web_old')->getExpiresTime())->toBe(0);
+    });
+
+    it('keeps the cookie when entering fails', function () {
+        $target = Mockery::mock(User::class)->makePartial();
+        $target->shouldReceive('getAuthIdentifier')->once()->andThrow(new RuntimeException('Failed'));
+        $target->shouldReceive('getAuthIdentifier')->andReturn(50);
+
+        expect(Impersonation::enter($this->staff, $target, 'web'))->toBeFalse();
+
+        expect(cookie()->hasQueued($this->cookie))->toBeFalse();
+        expect(signedInIds()['admin'])->toBe(7);
+    });
+
+    it('leaves cookies alone when impersonating on the same guard', function () {
         Impersonate::make()->impersonate($this->otherStaff);
 
         expect(signedInIds())->toBe(['web' => 42, 'admin' => 2]);
         expect(Impersonation::isImpersonating())->toBeTrue();
         expect(cookie()->hasQueued($this->cookie))->toBeFalse();
-        expect(cookie()->hasQueued($webCookie))->toBeFalse();
+        expect(cookie()->hasQueued($this->webCookie))->toBeFalse();
     });
 });
 
@@ -265,6 +306,19 @@ it('skips a default guard that is not session based when finding the impersonato
     expect(Impersonation::enter($this->customer, createWithId(User::class, 50), 'web'))->toBeTrue();
     expect(signedInIds()['web'])->toBe(50);
 
+    expect(Impersonation::leave())->toBeTrue();
+    expect(signedInIds()['web'])->toBe(42);
+});
+
+it('does not touch unrelated guards once it has found the impersonator', function () {
+    signIn('web', $this->customer);
+    auth()->shouldUse('web');
+    config([
+        'auth.guards.tenant' => ['driver' => 'session', 'provider' => 'tenants'],
+        'auth.providers.tenants' => ['driver' => 'database', 'table' => 'users', 'connection' => 'not_configured'],
+    ]);
+
+    expect(Impersonation::enter($this->customer, createWithId(User::class, 50), 'web'))->toBeTrue();
     expect(Impersonation::leave())->toBeTrue();
     expect(signedInIds()['web'])->toBe(42);
 });
