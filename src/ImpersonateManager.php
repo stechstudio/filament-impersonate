@@ -49,8 +49,6 @@ class ImpersonateManager
 
     public function enter(Authenticatable $from, Authenticatable $to, ?string $guardName = null): bool
     {
-        $this->saveAuthCookieInSession();
-
         try {
             $currentGuard = $this->findGuardNameFor($from);
 
@@ -64,6 +62,8 @@ class ImpersonateManager
             session()->put(static::SESSION_KEY, $from->getAuthIdentifier());
             session()->put(static::SESSION_GUARD, $currentGuard);
             session()->put(static::SESSION_GUARD_USING, $guardName);
+
+            $this->saveAuthCookieInSession();
 
             // Clear current user from session (no events fired)
             session()->forget($fromGuard->getName());
@@ -180,6 +180,7 @@ class ImpersonateManager
     protected function findGuardNameFor(Authenticatable $user): ?string
     {
         return collect([auth()->getDefaultDriver(), ...array_keys(config('auth.guards'))])
+            ->filter(fn (string $guard) => auth()->guard($guard) instanceof SessionGuard)
             ->first(fn (string $guard) => $this->isSameUser(auth()->guard($guard)->user(), $user))
             ?? $this->getCurrentAuthGuardName();
     }
@@ -206,20 +207,31 @@ class ImpersonateManager
         return null;
     }
 
+    /**
+     * Set aside the impersonator's "remember me" cookie while a different guard
+     * is in use. Otherwise it would sign them back in to their own guard, and
+     * that login would end the impersonation. On the same guard the target's
+     * session takes priority over the cookie, so it can stay.
+     */
     protected function saveAuthCookieInSession(): void
     {
-        $cookies = collect(request()->cookies->all())
-            ->filter(fn ($val, $key) => str_starts_with($key, static::REMEMBER_PREFIX));
+        $guardName = $this->getImpersonatorGuardName();
 
-        $key = $cookies->keys()->first();
-        $val = $cookies->values()->first();
+        if ($guardName === $this->getImpersonatorGuardUsingName()) {
+            return;
+        }
 
-        if (! $key || ! $val) {
+        $key = $this->resolveSessionGuard($guardName)->getRecallerName();
+        $val = request()->cookies->get($key);
+
+        if (! $val) {
             return;
         }
 
         session()->put(static::REMEMBER_PREFIX, [$key, $val]);
 
+        // Remove it from this request too, as later middleware may check the guard
+        request()->cookies->remove($key);
         cookie()->queue(cookie()->forget($key));
     }
 
@@ -231,6 +243,9 @@ class ImpersonateManager
             return;
         }
 
-        cookie()->queue($saved[0], $saved[1]);
+        // Laravel remembers logins for 576,000 minutes (400 days) by default
+        $minutes = config("auth.guards.{$this->getImpersonatorGuardName()}.remember", 576000);
+
+        cookie()->queue($saved[0], $saved[1], $minutes);
     }
 }
