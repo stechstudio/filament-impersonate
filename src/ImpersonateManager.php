@@ -216,45 +216,43 @@ class ImpersonateManager
     }
 
     /**
-     * Set aside the impersonator's "remember me" cookie while a different guard
-     * is in use. Otherwise it would sign them back in to their own guard, and
-     * that login would end the impersonation. On the same guard the target's
-     * session takes priority over the cookie, so it can stay.
+     * Set aside the "remember me" cookies of both guards during impersonation.
+     * If one of them signed someone in, that login would end the impersonation.
      */
     protected function saveAuthCookieInSession(): void
     {
-        $guardName = $this->getImpersonatorGuardName();
+        $saved = [];
 
-        if ($guardName === $this->getImpersonatorGuardUsingName()) {
-            return;
+        foreach (array_unique([$this->getImpersonatorGuardName(), $this->getImpersonatorGuardUsingName()]) as $guardName) {
+            $key = $this->resolveSessionGuard($guardName)->getRecallerName();
+            $val = request()->cookies->get($key);
+
+            if (! $val) {
+                continue;
+            }
+
+            // Laravel remembers logins for 576,000 minutes (400 days) by default
+            $saved[] = [$key, $val, config("auth.guards.{$guardName}.remember", 576000)];
+
+            // Remove it from this request too, as later middleware may check the guard
+            request()->cookies->remove($key);
+            cookie()->queue(cookie()->forget($key));
         }
 
-        $key = $this->resolveSessionGuard($guardName)->getRecallerName();
-        $val = request()->cookies->get($key);
-
-        if (! $val) {
-            return;
-        }
-
-        // Laravel remembers logins for 576,000 minutes (400 days) by default
-        $minutes = config("auth.guards.{$guardName}.remember", 576000);
-
-        session()->put(static::REMEMBER_PREFIX, [$key, $val, $minutes]);
-
-        // Remove it from this request too, as later middleware may check the guard
-        request()->cookies->remove($key);
-        cookie()->queue(cookie()->forget($key));
+        session()->put(static::REMEMBER_PREFIX, $saved);
     }
 
     protected function extractAuthCookieFromSession(): void
     {
-        $saved = session(static::REMEMBER_PREFIX);
+        $saved = session(static::REMEMBER_PREFIX) ?? [];
 
-        if (! is_array($saved) || count($saved) < 2) {
-            return;
+        // Versions before v5.9 saved a single cookie without its lifetime
+        if (is_string($saved[0] ?? null)) {
+            $saved = [[$saved[0], $saved[1], 0]];
         }
 
-        // Versions before v5.9 didn't save a lifetime, so those stay session cookies
-        cookie()->queue($saved[0], $saved[1], $saved[2] ?? 0);
+        foreach ($saved as [$key, $val, $minutes]) {
+            cookie()->queue($key, $val, $minutes);
+        }
     }
 }

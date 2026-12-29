@@ -75,7 +75,8 @@ function signedInIds(): array
 {
     auth()->forgetGuards();
 
-    return ['web' => auth()->guard('web')->id(), 'admin' => auth()->guard('admin')->id()];
+    // Not id(), which returns the session's id even if that user no longer exists
+    return ['web' => auth()->guard('web')->user()?->id, 'admin' => auth()->guard('admin')->user()?->id];
 }
 
 describe('impersonating from a panel while another guard is signed in', function () {
@@ -227,6 +228,7 @@ describe('remember me cookies', function () {
 
         $this->webCookie = signInAndRemember('web', $this->customer);
         $this->cookie = signInAndRemember('admin', $this->staff);
+        $this->webCookieValue = request()->cookies->get($this->webCookie);
         $this->cookieValue = request()->cookies->get($this->cookie);
         $this->target = createWithId(User::class, 50);
     });
@@ -237,20 +239,22 @@ describe('remember me cookies', function () {
         expect(signedInIds())->toBe(['web' => 42, 'admin' => 7]);
     });
 
-    it('sets the cookie aside so it cannot end an impersonation on another guard', function () {
+    it('sets aside the cookies of both guards so they cannot end the impersonation', function () {
         Impersonate::make()->guard('web')->impersonate($this->target);
 
         expect(signedInIds())->toBe(['web' => 50, 'admin' => null]);
         expect(Impersonation::isImpersonating())->toBeTrue();
         expect(cookie()->queued($this->cookie)->isCleared())->toBeTrue();
+        expect(cookie()->queued($this->webCookie)->isCleared())->toBeTrue();
     });
 
-    it('restores the cookie with its full lifetime when leaving', function () {
+    it('restores the cookies with their full lifetime when leaving', function () {
         Impersonate::make()->guard('web')->impersonate($this->target);
 
         $response = $this->get(route('filament-impersonate.leave'));
 
         $response->assertCookie($this->cookie, $this->cookieValue);
+        $response->assertCookie($this->webCookie, $this->webCookieValue);
         expect($response->getCookie($this->cookie)->getExpiresTime())->toBeGreaterThan(now()->addDays(399)->timestamp);
         expect(signedInIds())->toBe(['web' => null, 'admin' => 7]);
     });
@@ -287,14 +291,32 @@ describe('remember me cookies', function () {
         expect(signedInIds()['admin'])->toBe(7);
     });
 
-    it('leaves cookies alone when impersonating on the same guard', function () {
+    it('leaves the cookies of other guards alone', function () {
         Impersonate::make()->impersonate($this->otherStaff);
 
         expect(signedInIds())->toBe(['web' => 42, 'admin' => 2]);
-        expect(Impersonation::isImpersonating())->toBeTrue();
-        expect(cookie()->hasQueued($this->cookie))->toBeFalse();
+        expect(cookie()->queued($this->cookie)->isCleared())->toBeTrue();
         expect(cookie()->hasQueued($this->webCookie))->toBeFalse();
+
+        $response = $this->get(route('filament-impersonate.leave'));
+
+        $response->assertCookie($this->cookie, $this->cookieValue);
+        $response->assertCookieMissing($this->webCookie);
+        expect(signedInIds())->toBe(['web' => 42, 'admin' => 7]);
     });
+
+    it('restores the impersonator when the target was deleted', function (string $guard) {
+        $target = $guard === 'web' ? $this->target : $this->otherStaff;
+        Impersonate::make()->guard($guard)->impersonate($target);
+        $target->delete();
+
+        expect(signedInIds()[$guard])->toBeNull();
+        expect(Impersonation::isImpersonating())->toBeTrue();
+
+        expect(Impersonation::leave())->toBeTrue();
+        expect(signedInIds()['admin'])->toBe(7);
+        expect(cookie()->queued($this->cookie)->getValue())->toBe($this->cookieValue);
+    })->with(['web', 'admin']);
 });
 
 it('skips a default guard that is not session based when finding the impersonator', function () {
