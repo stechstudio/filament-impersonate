@@ -233,18 +233,14 @@ class ImpersonateManager
         $saved = [];
 
         foreach (array_unique([$this->getImpersonatorGuardName(), $this->getImpersonatorGuardUsingName()]) as $guardName) {
-            $guard = $this->resolveSessionGuard($guardName);
-            $key = $guard->getRecallerName();
+            $key = $this->resolveSessionGuard($guardName)->getRecallerName();
             $val = request()->cookies->get($key);
 
             if (! $val) {
                 continue;
             }
 
-            // The duration can be set in config or at runtime, and has no public getter
-            $minutes = (fn () => $this->getRememberDuration())->call($guard);
-
-            $saved[] = [$key, $val, $minutes];
+            $saved[] = [$key, $val];
 
             // Remove it from this request too, as later middleware may check the guard
             request()->cookies->remove($key);
@@ -258,13 +254,15 @@ class ImpersonateManager
     {
         $saved = session(static::REMEMBER_PREFIX) ?? [];
 
-        // Versions before v5.9 saved a single cookie without its lifetime
+        // Versions before v5.9 saved a single cookie, not a list
         if (is_string($saved[0] ?? null)) {
-            $saved = [[$saved[0], $saved[1], 0]];
+            $saved = [$saved];
         }
 
-        foreach ($saved as [$key, $val, $minutes]) {
-            cookie()->queue($key, $val, $minutes);
+        // Browsers don't send a cookie's expiry, so restore these as session
+        // cookies rather than risk keeping someone signed in for longer
+        foreach ($saved as [$key, $val]) {
+            cookie()->queue($key, $val);
         }
     }
 }

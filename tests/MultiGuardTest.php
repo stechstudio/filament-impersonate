@@ -256,29 +256,19 @@ describe('remember me cookies', function () {
         expect(cookie()->queued($this->webCookie)->isCleared())->toBeTrue();
     });
 
-    it('restores the cookies with their full lifetime when leaving', function () {
+    it('restores the cookies when leaving, without extending their lifetime', function () {
         Impersonate::make()->guard('web')->impersonate($this->target);
 
         $response = $this->get(route('filament-impersonate.leave'));
 
         $response->assertCookie($this->cookie, $this->cookieValue);
         $response->assertCookie($this->webCookie, $this->webCookieValue);
-        expect($response->getCookie($this->cookie)->getExpiresTime())->toBeGreaterThan(now()->addDays(399)->timestamp);
+        expect($response->getCookie($this->cookie)->getExpiresTime())->toBe(0);
+        expect($response->getCookie($this->webCookie)->getExpiresTime())->toBe(0);
         expect(signedInIds())->toBe(['web' => null, 'admin' => 7]);
     });
 
-    it('uses the lifetime set on the guard', function () {
-        auth()->guard('admin')->setRememberDuration(30);
-        Impersonate::make()->guard('web')->impersonate($this->target);
-
-        $response = $this->get(route('filament-impersonate.leave'));
-
-        expect($response->getCookie($this->cookie)->getExpiresTime())
-            ->toBeGreaterThan(now()->addMinutes(28)->timestamp)
-            ->toBeLessThan(now()->addMinutes(32)->timestamp);
-    });
-
-    it('restores a cookie saved by an older version as a session cookie', function () {
+    it('restores a cookie saved by an older version', function () {
         Impersonate::make()->impersonate($this->otherStaff);
         session()->put(ImpersonateManager::REMEMBER_PREFIX, ['remember_web_old', '42|token|hash']);
 
